@@ -8,6 +8,8 @@
 
 #include <zephyr.h>
 #include <string.h>
+#include <FreeRTOS.h>
+#include <queue.h>
 #include <bt_errno.h>
 #include <stdbool.h>
 #include <atomic.h>
@@ -1640,6 +1642,9 @@ void bt_conn_recv(struct bt_conn *conn, struct net_buf *buf, u8_t flags)
 	bt_l2cap_recv(conn, buf);
 }
 
+#define CONN_TX_ALLOC_TIMEOUT K_MSEC(20)
+#define CONN_TX_QUEUE_DEPTH 20
+
 static struct bt_conn_tx *conn_tx_alloc(void)
 {
 	/* The TX context always get freed in the system workqueue,
@@ -1661,7 +1666,50 @@ static struct bt_conn_tx *conn_tx_alloc(void)
 		BT_WARN("Unable to get an immediate free conn_tx");
 	}
 
-	return k_fifo_get(&free_tx, K_FOREVER);
+	return k_fifo_get(&free_tx, CONN_TX_ALLOC_TIMEOUT);
+}
+
+static struct bt_conn_tx *conn_tx_alloc_no_wait(void)
+{
+	return k_fifo_get(&free_tx, K_NO_WAIT);
+}
+
+static int conn_tx_queue_frag_count(struct net_buf *buf)
+{
+	int n = 0;
+
+	for (; buf; buf = buf->frags)
+		n++;
+
+	return n;
+}
+
+static int conn_tx_queue_put_no_wait(struct bt_conn *conn, struct net_buf *buf)
+{
+	struct net_buf *frag;
+	int nfrags = conn_tx_queue_frag_count(buf);
+
+	if (k_queue_get_cnt(&conn->tx_queue._queue) + nfrags >
+	    CONN_TX_QUEUE_DEPTH) {
+		return -ENOBUFS;
+	}
+
+	/* Same marking as net_buf_put(): every buffer that carries a successor
+	 * is flagged, the last one is not. */
+	for (frag = buf; frag->frags; frag = frag->frags)
+		frag->flags |= NET_BUF_FRAGS;
+
+	for (frag = buf; frag; frag = frag->frags) {
+		if (xQueueSend(conn->tx_queue._queue.hdl, &frag, 0) != pdPASS) {
+			/* Not reachable while the caller keeps other writers of
+			 * this queue out (the queue cannot fill between the
+			 * space check above and this append), but reported
+			 * rather than waited on. */
+			return -ENOBUFS;
+		}
+	}
+
+	return 0;
 }
 
 int bt_conn_send_cb(struct bt_conn *conn, struct net_buf *buf,
@@ -1706,6 +1754,51 @@ int bt_conn_send_cb(struct bt_conn *conn, struct net_buf *buf,
 	net_buf_put(&conn->tx_queue, buf);
 #if defined(BFLB_BLE)
     k_sem_give(&g_poll_sem);
+#endif
+	return 0;
+}
+
+int bt_conn_send_cb_no_wait(struct bt_conn *conn, struct net_buf *buf,
+			    bt_conn_tx_cb_t cb, void *user_data)
+{
+	struct bt_conn_tx *tx;
+
+	BT_DBG("conn handle %u buf len %u cb %p user_data %p", conn->handle,
+	       buf->len, cb, user_data);
+
+	if (conn->state != BT_CONN_CONNECTED) {
+		BT_ERR("not connected!");
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
+
+	if (cb) {
+		tx = conn_tx_alloc_no_wait();
+		if (!tx) {
+			net_buf_unref(buf);
+			return -ENOBUFS;
+		}
+
+		tx->cb = cb;
+		tx->user_data = user_data;
+		tx->pending_no_cb = 0U;
+
+		tx_data(buf)->tx = tx;
+	} else {
+		tx_data(buf)->tx = NULL;
+	}
+
+	if (conn_tx_queue_put_no_wait(conn, buf) < 0) {
+		/* Nothing was queued: hand the context back before the buffer
+		 * (net_buf_unref() may recycle it and must not see a stale
+		 * tx_data() owner). */
+		if (cb)
+			tx_free(tx);
+		net_buf_unref(buf);
+		return -ENOBUFS;
+	}
+#if defined(BFLB_BLE)
+	k_sem_give(&g_poll_sem);
 #endif
 	return 0;
 }
@@ -2103,7 +2196,7 @@ void bt_conn_set_state(struct bt_conn *conn, bt_conn_state_t state)
 			/* TODO: Notify sco connected */
 			break;
 		}
-		k_fifo_init(&conn->tx_queue, 20);
+		k_fifo_init(&conn->tx_queue, CONN_TX_QUEUE_DEPTH);
 		k_poll_signal_raise(&conn_change, 0);
 
 		sys_slist_init(&conn->channels);
