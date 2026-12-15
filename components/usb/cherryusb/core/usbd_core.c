@@ -124,10 +124,47 @@ static bool is_device_configured(uint8_t busid)
  */
 static bool usbd_set_endpoint(uint8_t busid, const struct usb_endpoint_descriptor *ep)
 {
+    uint8_t ep_idx = ep->bEndpointAddress & 0x7f;
+    bool already_open;
+
     USB_LOG_DBG("Open ep:0x%02x type:%u mps:%u\r\n",
                 ep->bEndpointAddress,
                 USB_GET_ENDPOINT_TYPE(ep->bmAttributes),
                 USB_GET_MAXPACKETSIZE(ep->wMaxPacketSize));
+
+    /* N01: SET_INTERFACE is allowed to reconfigure an endpoint that is still
+     * mid-transfer (repeated alt with the same endpoint). usbd_ep_open() only
+     * reprograms MPS/FIFO; it does not stop the previous VDMA nor clear the
+     * software transfer slot. Without an explicit abort the dying transfer
+     * would survive the reconfigure, its DMA buffer could be overwritten by
+     * the next producer, and its completion could later be credited to the
+     * *new* transfer (same endpoint, stale identity).
+     *
+     * Retire it with the same barrier the audio path uses: usbd_ep_cancel()
+     * clears START, resets the FIFO, drops an already-latched completion,
+     * releases the software slot and blocks dispatch until the cancel witness
+     * settles. Only after that is the class notification (and its ep_in_busy
+     * release) safe, and only then is the endpoint reopened - usbd_ep_open()
+     * is kept so a repeated SET_INTERFACE(alt1) still resets the F0 guard
+     * budget. A -1 means the endpoint is not mapped (never opened, or EP0)
+     * and there is nothing to retire: fall through to the plain open.
+     *
+     * N01: cancel-before-open is NOT by itself cancel-plus-witness-before-
+     * submit. The window between this cancel and the class re-arm is covered
+     * by the driver, not by the notification: while the witness is PENDING
+     * usbd_ep_start_write()/usbd_ep_start_read() reject submissions with -3,
+     * so no transfer can be armed whose completion dispatch would drop.
+     * R2.1: the driver runs that PENDING test, the software-slot publication
+     * and the VDMA arm inside ONE interrupt-masked region that usbd_ep_cancel()
+     * also takes. This cancel therefore either lands after the submit finished
+     * (and aborts the armed transfer) or before it started (and the submit
+     * observes PENDING and returns -3) - there is no interleaving in which the
+     * canceled transfer is revived. */
+    already_open = (ep->bEndpointAddress & 0x80) ?
+                   (g_usbd_core[busid].tx_msg[ep_idx].ep_mps != 0U) :
+                   (g_usbd_core[busid].rx_msg[ep_idx].ep_mps != 0U);
+    if (already_open && usbd_ep_cancel(busid, ep->bEndpointAddress) != 0)
+        g_usbd_ep_reconfig_cancel_fail++;
 
     if (ep->bEndpointAddress & 0x80) {
         g_usbd_core[busid].tx_msg[ep->bEndpointAddress & 0x7f].ep_mps = USB_GET_MAXPACKETSIZE(ep->wMaxPacketSize);
@@ -398,20 +435,116 @@ static bool usbd_set_configuration(uint8_t busid, uint8_t config_index, uint8_t 
  *
  * @return true if successfully configured false if error or unconfigured
  */
+static bool usbd_interface_exists(uint8_t busid, uint8_t iface)
+{
+    const uint8_t *p;
+    uint32_t desc_len = 0;
+    uint32_t current_desc_len = 0;
+
+#ifdef CONFIG_USBDEV_ADVANCE_DESC
+    p = g_usbd_core[busid].descriptors->config_descriptor_callback(g_usbd_core[busid].speed);
+#else
+    p = (uint8_t *)g_usbd_core[busid].descriptors;
+#endif
+
+    while (p[DESC_bLength] != 0U) {
+        switch (p[DESC_bDescriptorType]) {
+            case USB_DESCRIPTOR_TYPE_CONFIGURATION:
+                current_desc_len = 0;
+                desc_len = (p[CONF_DESC_wTotalLength]) |
+                           (p[CONF_DESC_wTotalLength + 1] << 8);
+                break;
+
+            case USB_DESCRIPTOR_TYPE_INTERFACE:
+                if (p[INTF_DESC_bInterfaceNumber] == iface)
+                    return true;
+                break;
+
+            default:
+                break;
+        }
+
+        current_desc_len += p[DESC_bLength];
+        p += p[DESC_bLength];
+        if (current_desc_len >= desc_len && desc_len)
+            break;
+    }
+
+    return false;
+}
+
 static bool usbd_set_interface(uint8_t busid, uint8_t iface, uint8_t alt_setting)
 {
     const uint8_t *if_desc = NULL;
     struct usb_endpoint_descriptor *ep_desc;
     uint8_t cur_alt_setting = 0xFF;
     uint8_t cur_iface = 0xFF;
-    bool ret = false;
+    uint8_t prev_alt_setting;
+    bool ret = true;      /* R07: only false on a real failure */
+    bool found = false;   /* R07: target interface+alt exists */
     const uint8_t *p;
+    const uint8_t *scan;
     uint32_t desc_len = 0;
     uint32_t current_desc_len = 0;
 
+#ifdef CONFIG_USBDEV_ADVANCE_DESC
     p = g_usbd_core[busid].descriptors->config_descriptor_callback(g_usbd_core[busid].speed);
-
+#else
+    p = (uint8_t *)g_usbd_core[busid].descriptors;
+#endif
     USB_LOG_DBG("iface %u alt_setting %u\r\n", iface, alt_setting);
+
+    /* R07: first pass — confirm the interface/alt pair really exists before
+     * any endpoint is reset or reconfigured, so a rejected request cannot
+     * leave half-applied endpoint state behind. The same pass remembers the
+     * target interface descriptor that the class notification carries. */
+    scan = p;
+    while (scan[DESC_bLength] != 0U) {
+        switch (scan[DESC_bDescriptorType]) {
+            case USB_DESCRIPTOR_TYPE_CONFIGURATION:
+                current_desc_len = 0;
+                desc_len = (scan[CONF_DESC_wTotalLength]) |
+                           (scan[CONF_DESC_wTotalLength + 1] << 8);
+                break;
+
+            case USB_DESCRIPTOR_TYPE_INTERFACE:
+                if (scan[INTF_DESC_bInterfaceNumber] == iface &&
+                    scan[INTF_DESC_bAlternateSetting] == alt_setting) {
+                    found = true;
+                    if_desc = scan;
+                }
+                break;
+
+            default:
+                break;
+        }
+
+        current_desc_len += scan[DESC_bLength];
+        scan += scan[DESC_bLength];
+        if (current_desc_len >= desc_len && desc_len)
+            break;
+    }
+
+    if (!found)
+        return false;
+
+    /* N01: "alt 0" does not mean "no endpoints" — the HID alt 0 contains its
+     * IN endpoint. The endpoint work is therefore chosen from the endpoint
+     * sets of the target alt and of the alt that is currently selected, never
+     * from the alt number:
+     *   - an endpoint of the target alt is (re)configured,
+     *   - an endpoint of the previously selected alt is closed,
+     *   - endpoints of alts that are neither are left alone.
+     * Reconfiguring instead of closing is what keeps a legal alt usable. A
+     * repeated SET_INTERFACE(alt) still rebuilds the endpoint, which the audio
+     * layer relies on to recover a faulted stream; usbd_set_endpoint() retires
+     * the transfer that is still active on that endpoint before the rebuild,
+     * so no completion of the old transfer can be attributed to the new one. */
+    prev_alt_setting = g_usbd_core[busid].intf_altsetting[iface];
+
+    /* Second pass — apply endpoint changes for the verified target. */
+    desc_len = 0;
+    current_desc_len = 0;
 
     while (p[DESC_bLength] != 0U) {
         switch (p[DESC_bDescriptorType]) {
@@ -426,23 +559,18 @@ static bool usbd_set_interface(uint8_t busid, uint8_t iface, uint8_t alt_setting
                 /* remember current alternate setting */
                 cur_alt_setting = p[INTF_DESC_bAlternateSetting];
                 cur_iface = p[INTF_DESC_bInterfaceNumber];
-
-                if (cur_iface == iface &&
-                    cur_alt_setting == alt_setting) {
-                    if_desc = (void *)p;
-                }
-
                 break;
 
             case USB_DESCRIPTOR_TYPE_ENDPOINT:
                 if (cur_iface == iface) {
                     ep_desc = (struct usb_endpoint_descriptor *)p;
 
-                    if (alt_setting == 0) {
-                        ret = usbd_reset_endpoint(busid, ep_desc);
-                    } else if (cur_alt_setting == alt_setting) {
-                        ret = usbd_set_endpoint(busid, ep_desc);
-                    } else {
+                    if (cur_alt_setting == alt_setting) {
+                        if (!usbd_set_endpoint(busid, ep_desc))
+                            ret = false;
+                    } else if (cur_alt_setting == prev_alt_setting) {
+                        if (!usbd_reset_endpoint(busid, ep_desc))
+                            ret = false;
                     }
                 }
 
@@ -460,7 +588,12 @@ static bool usbd_set_interface(uint8_t busid, uint8_t iface, uint8_t alt_setting
         }
     }
 
-    usbd_class_event_notify_handler(busid, USBD_EVENT_SET_INTERFACE, (void *)if_desc);
+    /* R07: never publish an accepted altsetting, nor notify the class
+     * handler, when the endpoint work failed. N01: this notification is also
+     * how an interface learns that its endpoint was torn down or rebuilt, so
+     * it can release a busy flag whose completion will never arrive. */
+    if (ret && if_desc)
+        usbd_class_event_notify_handler(busid, USBD_EVENT_SET_INTERFACE, (void *)if_desc);
 
     return ret;
 }
@@ -545,6 +678,10 @@ static bool usbd_std_device_req_handler(uint8_t busid, struct usb_setup_packet *
                 usbd_class_event_notify_handler(busid, USBD_EVENT_CONFIGURED, NULL);
                 g_usbd_core[busid].event_handler(busid, USBD_EVENT_CONFIGURED);
             }
+            /* A new configuration starts every interface at alternate setting 0. */
+            if (ret)
+                memset(g_usbd_core[busid].intf_altsetting, 0,
+                       sizeof(g_usbd_core[busid].intf_altsetting));
             *len = 0;
             break;
 
@@ -581,7 +718,11 @@ static bool usbd_std_interface_req_handler(uint8_t busid, struct usb_setup_packe
     uint32_t current_desc_len = 0;
     uint8_t cur_iface = 0xFF;
 
+#ifdef CONFIG_USBDEV_ADVANCE_DESC
     p = g_usbd_core[busid].descriptors->config_descriptor_callback(g_usbd_core[busid].speed);
+#else
+    p = (uint8_t *)g_usbd_core[busid].descriptors;
+#endif
 
     /* Only when device is configured, then interface requests can be valid. */
     if (!is_device_configured(busid)) {
@@ -647,13 +788,40 @@ static bool usbd_std_interface_req_handler(uint8_t busid, struct usb_setup_packe
             ret = false;
             break;
         case USB_REQUEST_GET_INTERFACE:
+            /* R07: standard GET_INTERFACE(interface) must be device->host
+             * with wValue == 0, wIndex high byte 0, wLength exactly 1, and the
+             * interface must really exist in the active configuration. All
+             * checks precede any array access. */
+            if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) == 0U ||
+                setup->wValue != 0U ||
+                (setup->wIndex & 0xFF00U) != 0U ||
+                setup->wLength != 1U ||
+                intf_num >= sizeof(g_usbd_core[busid].intf_altsetting) ||
+                !usbd_interface_exists(busid, intf_num)) {
+                ret = false;
+                break;
+            }
             (*data)[0] = g_usbd_core[busid].intf_altsetting[intf_num];
             *len = 1;
             break;
 
         case USB_REQUEST_SET_INTERFACE:
-            g_usbd_core[busid].intf_altsetting[intf_num] = LO_BYTE(setup->wValue);
-            usbd_set_interface(busid, setup->wIndex, setup->wValue);
+            /* R07: standard SET_INTERFACE(interface) must be host->device with
+             * no data stage, wValue/wIndex high bytes 0, an existing
+             * interface, and an alt setting that is actually described.
+             * usbd_set_interface() runs its own existence pre-pass before any
+             * endpoint is touched and reports endpoint failures. */
+            if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) != 0U ||
+                (setup->wValue & 0xFF00U) != 0U ||
+                (setup->wIndex & 0xFF00U) != 0U ||
+                setup->wLength != 0U ||
+                intf_num >= sizeof(g_usbd_core[busid].intf_altsetting) ||
+                !usbd_interface_exists(busid, intf_num) ||
+                !usbd_set_interface(busid, intf_num, (uint8_t)setup->wValue)) {
+                ret = false;
+                break;
+            }
+            g_usbd_core[busid].intf_altsetting[intf_num] = (uint8_t)setup->wValue;
             *len = 0;
             break;
 
