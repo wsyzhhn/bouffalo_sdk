@@ -7,6 +7,7 @@
 #define USB_DC_H
 
 #include <stdint.h>
+#include <stdbool.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,6 +67,31 @@ int usbd_ep_open(uint8_t busid, const struct usb_endpoint_descriptor *ep);
  * @return On success will return 0, and others indicate fail.
  */
 int usbd_ep_close(uint8_t busid, const uint8_t ep);
+
+/**
+ * @brief Abort the transfer in progress on the selected endpoint.
+ *
+ * P0 4.4: stops the endpoint's VDMA, resets its FIFO, drops a completion bit
+ * that was already latched, releases the software transfer slot and arms the
+ * cancel witness. No completion for this endpoint is dispatched until the
+ * witness reports settled (see usbd_ep_cancel_settled()).
+ *
+ * @param[in] ep Endpoint address
+ *
+ * @return 0 when the abort was issued, -1 when the endpoint cannot be
+ *         cancelled (EP0, or no FIFO mapped to it).
+ */
+int usbd_ep_cancel(uint8_t busid, const uint8_t ep);
+
+/**
+ * @brief Has the cancelled endpoint proven itself silent?
+ *
+ * @param[in] ep Endpoint address
+ *
+ * @return true once one clean interrupt pass was observed after the cancel,
+ *         false while the cancel is still unproven (or was never started).
+ */
+bool usbd_ep_cancel_settled(uint8_t busid, const uint8_t ep);
 
 /**
  * @brief Set stall condition for the selected endpoint
