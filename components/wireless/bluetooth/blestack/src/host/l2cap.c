@@ -1259,8 +1259,11 @@ static int l2cap_chan_le_send(struct bt_l2cap_le_chan *ch, struct net_buf *buf,
 		return -ENOMEM;
 	}
 
-	/* Channel may have been disconnected while waiting for a buffer */
+	/* Channel may have been disconnected while waiting for a buffer.
+	 * l2cap_chan_create_seg() returns either a fresh segment or an extra
+	 * reference to buf. Release both references on this failure path. */
 	if (!ch->chan.conn) {
+		net_buf_unref(seg);
 		net_buf_unref(buf);
 		return -ECONNRESET;
 	}
