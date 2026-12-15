@@ -27,7 +27,7 @@ static void test_timeout_never_settles(void)
     assert(bflb_ep_cancel_witness_timeout(&w, &c, 1000 + BFLB_EP_CANCEL_WITNESS_TIMEOUT_US));
     assert(w.state == BFLB_EP_CANCEL_PENDING);
     assert(c.witness_timeout == 1);
-    assert(bflb_ep_cancel_witness_timeout(&w, 1000 + 2 * BFLB_EP_CANCEL_WITNESS_TIMEOUT_US));
+    assert(bflb_ep_cancel_witness_timeout(&w, &c, 1000 + 2 * BFLB_EP_CANCEL_WITNESS_TIMEOUT_US));
     assert(c.witness_timeout == 1);
 }
 
