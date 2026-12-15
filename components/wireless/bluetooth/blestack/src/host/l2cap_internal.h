@@ -293,6 +293,10 @@ struct net_buf *bt_l2cap_create_rsp(struct net_buf *buf, size_t reserve);
  */
 int bt_l2cap_send_cb(struct bt_conn *conn, u16_t cid, struct net_buf *buf,
 		     bt_conn_tx_cb_t cb, void *user_data);
+/* Non-blocking L2CAP send; consumes buf on every non-NULL return. */
+int bt_l2cap_send_cb_no_wait(struct bt_conn *conn, u16_t cid,
+			     struct net_buf *buf, bt_conn_tx_cb_t cb,
+			     void *user_data);
 
 static inline void bt_l2cap_send(struct bt_conn *conn, u16_t cid,
 				 struct net_buf *buf)
@@ -355,6 +359,10 @@ int bt_l2cap_br_chan_send(struct bt_l2cap_chan *chan, struct net_buf *buf);
  * BTstack's L2CAP_EVENT_CAN_SEND_NOW for flow-controlled output. */
 int bt_l2cap_br_chan_send_cb(struct bt_l2cap_chan *chan, struct net_buf *buf,
                               bt_conn_tx_cb_t cb, void *user_data);
+/* Atomic, non-blocking BR/EDR channel hand-off; consumes buf. */
+int bt_l2cap_br_chan_send_handoff(struct bt_l2cap_chan *chan, u16_t cid,
+				  struct net_buf *buf, bt_conn_tx_cb_t cb,
+				  void *user_data);
 
 /*
  * Handle security level changed on link passing HCI status of performed
