@@ -1,0 +1,29 @@
+name: USB V2 guard host tests
+
+on:
+  push:
+    branches:
+      - feature/usb-v2-endpoint-cancel-witness
+    paths:
+      - "drivers/lhal/src/bflb_usb_v2_guard.h"
+      - "drivers/lhal/tests/test_bflb_usb_v2_guard.c"
+      - ".github/workflows/usb-v2-guard-tests.yml"
+  pull_request:
+    paths:
+      - "drivers/lhal/src/bflb_usb_v2_guard.h"
+      - "drivers/lhal/tests/test_bflb_usb_v2_guard.c"
+      - ".github/workflows/usb-v2-guard-tests.yml"
+
+jobs:
+  host-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Compile guard policy tests
+        run: |
+          cc -std=c11 -Wall -Wextra -Werror \
+            -Idrivers/lhal/src \
+            drivers/lhal/tests/test_bflb_usb_v2_guard.c \
+            -o /tmp/test_bflb_usb_v2_guard
+      - name: Run guard policy tests
+        run: /tmp/test_bflb_usb_v2_guard
