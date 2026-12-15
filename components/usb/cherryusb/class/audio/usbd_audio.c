@@ -32,7 +32,12 @@ static int audio_class_endpoint_request_handler(uint8_t busid, struct usb_setup_
         case AUDIO_EP_CONTROL_SAMPLING_FEQ:
             switch (setup->bRequest) {
                 case AUDIO_REQUEST_SET_CUR:
-                    memcpy((uint8_t *)&sampling_freq, *data, 3);
+                    /* R06: host->device and exact length before copying into
+                     * the 4-byte local. UAC1 sampling freq = 3 B, UAC2 = 4 B. */
+                    if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) ||
+                        (*len != ((g_usbd_audio[busid].uac_version < 0x0200) ? 3U : 4U)))
+                        return -1;
+                    memcpy((uint8_t *)&sampling_freq, *data, *len);
                     USB_LOG_DBG("Set ep:0x%02x %d Hz\r\n", ep, (int)sampling_freq);
                     usbd_audio_set_sampling_freq(busid, ep, sampling_freq);
                     break;
@@ -49,6 +54,7 @@ static int audio_class_endpoint_request_handler(uint8_t busid, struct usb_setup_
 
             break;
         default:
+            USB_LOG_WRN("Unhandled Audio Class control selector 0x%02x\r\n", control_selector);
             return -1;
     }
     return 0;
@@ -100,6 +106,10 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                     if (g_usbd_audio[busid].uac_version < 0x0200) {
                         switch (setup->bRequest) {
                             case AUDIO_REQUEST_SET_CUR:
+                                /* R06: 1-byte host->device payload; the contract
+                                 * is exact, so trailing bytes STALL. */
+                                if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) || (*len != 1U))
+                                    return -1;
                                 mute = (*data)[0];
                                 usbd_audio_set_mute(busid, ep, ch, mute);
                                 break;
@@ -108,6 +118,7 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                                 *len = 1;
                                 break;
                             default:
+                                USB_LOG_WRN("Unhandled Audio Class bRequest 0x%02x in cs 0x%02x\r\n", setup->bRequest, control_selector);
                                 return -1;
                         }
                     } else {
@@ -117,11 +128,15 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                                     (*data)[0] = usbd_audio_get_mute(busid, ep, ch);
                                     *len = 1;
                                 } else {
+                                    /* R06: UAC2 mute is also exactly 1 B. */
+                                    if (*len != 1U)
+                                        return -1;
                                     mute = (*data)[0];
                                     usbd_audio_set_mute(busid, ep, ch, mute);
                                 }
                                 break;
                             default:
+                                //USB_LOG_WRN("Unhandled Audio Class bRequest 0x%02x in cs 0x%02x\r\n", setup->bRequest, control_selector);
                                 return -1;
                         }
                     }
@@ -130,7 +145,10 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                     if (g_usbd_audio[busid].uac_version < 0x0200) {
                         switch (setup->bRequest) {
                             case AUDIO_REQUEST_SET_CUR:
-                                memcpy(&volume, *data, 2);
+                                /* R06: 2-byte object; reject zero/short/over-long. */
+                                if ((setup->bmRequestType & USB_REQUEST_DIR_MASK) || (*len != 2U))
+                                    return -1;
+                                memcpy(&volume, *data, *len);
                                 if (volume < 0x8000) {
                                     volume_db = volume / 256;
                                 } else {
@@ -170,6 +188,7 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                             case AUDIO_REQUEST_SET_RES:
                                 break;
                             default:
+                                USB_LOG_WRN("Unhandled Audio Class bRequest 0x%02x in cs 0x%02x\r\n", setup->bRequest, control_selector);
                                 return -1;
                         }
                     } else {
@@ -186,7 +205,9 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                                     memcpy(*data, &volume, 2);
                                     *len = 2;
                                 } else {
-                                    memcpy(&volume, *data, 2);
+                                    if (*len != 2U)
+                                        return -1;
+                                    memcpy(&volume, *data, *len);
                                     if (volume < 0x8000) {
                                         volume_db = volume / 256;
                                     } else {
@@ -207,12 +228,14 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                                 }
                                 break;
                             default:
+                                //USB_LOG_WRN("Unhandled Audio Class bRequest 0x%02x in cs 0x%02x\r\n", setup->bRequest, control_selector);
                                 return -1;
                         }
                     }
                     break;
 
                 default:
+                    USB_LOG_WRN("Unhandled Audio Class cs 0x%02x \r\n", control_selector);
                     return -1;
             }
             break;
@@ -227,7 +250,10 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                                 USB_LOG_DBG("Get ep:0x%02x %d Hz\r\n", ep, (int)sampling_freq);
                                 *len = 4;
                             } else {
-                                memcpy(&sampling_freq, *data, 4);
+                                /* R06: UAC2 sampling frequency is exactly 4 B. */
+                                if (setup->wLength != 4U)
+                                    return -1;
+                                memcpy(&sampling_freq, *data, setup->wLength);
                                 USB_LOG_DBG("Set ep:0x%02x %d Hz\r\n", ep, (int)sampling_freq);
                                 usbd_audio_set_sampling_freq(busid, ep, sampling_freq);
                             }
@@ -245,6 +271,7 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                             }
                             break;
                         default:
+                            //USB_LOG_WRN("Unhandled Audio Class bRequest 0x%02x in cs 0x%02x\r\n", setup->bRequest, control_selector);
                             return -1;
                     }
                     break;
@@ -258,6 +285,7 @@ static int audio_class_interface_request_handler(uint8_t busid, struct usb_setup
                     break;
 
                 default:
+                    //USB_LOG_WRN("Unhandled Audio Class cs 0x%02x \r\n", control_selector);
                     return -1;
             }
             break;
