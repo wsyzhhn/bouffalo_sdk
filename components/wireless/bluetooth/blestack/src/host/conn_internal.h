@@ -196,6 +196,9 @@ void bt_conn_recv(struct bt_conn *conn, struct net_buf *buf, u8_t flags);
 /* Send data over a connection */
 int bt_conn_send_cb(struct bt_conn *conn, struct net_buf *buf,
 		    bt_conn_tx_cb_t cb, void *user_data);
+/* Non-blocking ACL send; consumes buf on every non-NULL return. */
+int bt_conn_send_cb_no_wait(struct bt_conn *conn, struct net_buf *buf,
+			    bt_conn_tx_cb_t cb, void *user_data);
 
 static inline int bt_conn_send(struct bt_conn *conn, struct net_buf *buf)
 {
