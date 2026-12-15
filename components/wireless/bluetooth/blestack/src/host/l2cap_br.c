@@ -1385,28 +1385,118 @@ static void l2cap_br_conn_rsp(struct bt_l2cap_br *l2cap, uint8_t ident,
 int bt_l2cap_br_chan_send(struct bt_l2cap_chan *chan, struct net_buf *buf)
 {
 	struct bt_l2cap_br_chan *ch = BR_CHAN(chan);
+	int err;
+	int len;
+
+	if (!buf) {
+		return -EINVAL;
+	}
+
+	/* The ACL can go down between the caller's check and this call; that is
+	 * exactly the window that used to leak the buffer or, worse, report the
+	 * freed buffer's length as a successful send. */
+	if (!ch->chan.conn || ch->chan.conn->state != BT_CONN_CONNECTED) {
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
 
 	if (buf->len > ch->tx.mtu) {
+		net_buf_unref(buf);
 		return -EMSGSIZE;
 	}
 
-	bt_l2cap_send(ch->chan.conn, ch->tx.cid, buf);
+	/* Latch the length before handing the buffer over. */
+	len = (int)buf->len + (int)sizeof(struct bt_l2cap_hdr);
 
-	return buf->len;
+	err = bt_l2cap_send_cb(ch->chan.conn, ch->tx.cid, buf, NULL, NULL);
+	if (err) {
+		/* The buffer was consumed; propagate instead of reading it. */
+		return err;
+	}
+
+	return len;
 }
 
 int bt_l2cap_br_chan_send_cb(struct bt_l2cap_chan *chan, struct net_buf *buf,
                               bt_conn_tx_cb_t cb, void *user_data)
 {
 	struct bt_l2cap_br_chan *ch = BR_CHAN(chan);
+	int err;
+	int len;
+
+	if (!buf) {
+		return -EINVAL;
+	}
+
+	if (!ch->chan.conn || ch->chan.conn->state != BT_CONN_CONNECTED) {
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
 
 	if (buf->len > ch->tx.mtu) {
+		net_buf_unref(buf);
 		return -EMSGSIZE;
 	}
 
-	bt_l2cap_send_cb(ch->chan.conn, ch->tx.cid, buf, cb, user_data);
+	/* Latch the length before handing the buffer over: bt_conn_send_cb()
+	 * takes ownership and can free it before this function returns. */
+	len = (int)buf->len + (int)sizeof(struct bt_l2cap_hdr);
 
-	return buf->len;
+	/* bt_conn_send_cb() has already unref'd buf on failure, so `buf` must
+	 * not be touched afterwards, and its error must be propagated instead
+	 * of being replaced with a nonnegative length (which made callers treat
+	 * a dropped frame as submitted and wait for a completion forever). */
+	err = bt_l2cap_send_cb(ch->chan.conn, ch->tx.cid, buf, cb, user_data);
+	if (err) {
+		return err;
+	}
+
+	return len;
+}
+
+int bt_l2cap_br_chan_send_handoff(struct bt_l2cap_chan *chan, u16_t cid,
+				  struct net_buf *buf, bt_conn_tx_cb_t cb,
+				  void *user_data)
+{
+	struct bt_l2cap_br_chan *ch = BR_CHAN(chan);
+	struct bt_conn *conn;
+	int err;
+	int len;
+
+	if (!buf) {
+		return -EINVAL;
+	}
+
+	conn = ch->chan.conn;
+	if (!conn || conn->state != BT_CONN_CONNECTED) {
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
+
+	if (cid == 0U || ch->tx.cid != cid ||
+	    bt_l2cap_br_lookup_tx_cid(conn, cid) != chan) {
+		/* The captured CID no longer belongs to this channel instance:
+		 * the channel was retired (or rebound) after the caller
+		 * validated it. Never queue a PDU onto the replacement. */
+		net_buf_unref(buf);
+		return -ENOTCONN;
+	}
+
+	if (buf->len > ch->tx.mtu) {
+		net_buf_unref(buf);
+		return -EMSGSIZE;
+	}
+
+	/* Latch the length before the hand-off: the buffer is owned by the
+	 * stack from here on. */
+	len = (int)buf->len + (int)sizeof(struct bt_l2cap_hdr);
+
+	err = bt_l2cap_send_cb_no_wait(conn, cid, buf, cb, user_data);
+	if (err) {
+		return err;
+	}
+
+	return len;
 }
 
 static int l2cap_br_recv(struct bt_l2cap_chan *chan, struct net_buf *buf)
