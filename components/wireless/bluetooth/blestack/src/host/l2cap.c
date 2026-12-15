@@ -531,6 +531,25 @@ int bt_l2cap_send_cb(struct bt_conn *conn, u16_t cid, struct net_buf *buf,
 	return bt_conn_send_cb(conn, buf, cb, user_data);
 }
 
+int bt_l2cap_send_cb_no_wait(struct bt_conn *conn, u16_t cid,
+			     struct net_buf *buf, bt_conn_tx_cb_t cb,
+			     void *user_data)
+{
+	struct bt_l2cap_hdr *hdr;
+
+	if (!buf) {
+		return -EINVAL;
+	}
+
+	BT_DBG("conn %p cid %u len %zu", conn, cid, net_buf_frags_len(buf));
+
+	hdr = net_buf_push(buf, sizeof(*hdr));
+	hdr->len = sys_cpu_to_le16(buf->len - sizeof(*hdr));
+	hdr->cid = sys_cpu_to_le16(cid);
+
+	return bt_conn_send_cb_no_wait(conn, buf, cb, user_data);
+}
+
 static void l2cap_send_reject(struct bt_conn *conn, u8_t ident,
 			      u16_t reason, void *data, u8_t data_len)
 {
