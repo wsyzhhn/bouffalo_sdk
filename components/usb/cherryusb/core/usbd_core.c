@@ -1177,6 +1177,8 @@ void usbd_event_reset_handler(uint8_t busid)
     usbd_set_address(busid, 0);
     g_usbd_core[busid].device_address = 0;
     g_usbd_core[busid].configuration = 0;
+    memset(g_usbd_core[busid].intf_altsetting, 0,
+           sizeof(g_usbd_core[busid].intf_altsetting));
     g_usbd_core[busid].ep0_next_state = USBD_EP0_STATE_SETUP;
     g_usbd_core[busid].speed = USB_SPEED_UNKNOWN;
 
@@ -1551,9 +1553,9 @@ int usbd_initialize(uint8_t busid, uintptr_t reg_base, void (*event_handler)(uin
 #endif
 
     g_usbd_core[busid].event_handler = event_handler;
+    ret = usb_dc_init(busid);
     usbd_class_event_notify_handler(busid, USBD_EVENT_INIT, NULL);
     g_usbd_core[busid].event_handler(busid, USBD_EVENT_INIT);
-    ret = usb_dc_init(busid);
     return ret;
 }
 
