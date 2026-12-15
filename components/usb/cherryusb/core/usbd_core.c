@@ -122,6 +122,9 @@ static bool is_device_configured(uint8_t busid)
  *
  * @return true if successfully configured and enabled
  */
+/* Counts SET_INTERFACE reconfigurations whose old endpoint could not be cancelled. */
+static volatile uint32_t g_usbd_ep_reconfig_cancel_fail;
+
 static bool usbd_set_endpoint(uint8_t busid, const struct usb_endpoint_descriptor *ep)
 {
     uint8_t ep_idx = ep->bEndpointAddress & 0x7f;
