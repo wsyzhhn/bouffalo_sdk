@@ -1385,34 +1385,25 @@ static void l2cap_br_conn_rsp(struct bt_l2cap_br *l2cap, uint8_t ident,
 int bt_l2cap_br_chan_send(struct bt_l2cap_chan *chan, struct net_buf *buf)
 {
 	struct bt_l2cap_br_chan *ch = BR_CHAN(chan);
-	int err;
 	int len;
 
 	if (!buf) {
 		return -EINVAL;
 	}
 
-	/* The ACL can go down between the caller's check and this call; that is
-	 * exactly the window that used to leak the buffer or, worse, report the
-	 * freed buffer's length as a successful send. */
-	if (!ch->chan.conn || ch->chan.conn->state != BT_CONN_CONNECTED) {
-		net_buf_unref(buf);
-		return -ENOTCONN;
-	}
-
+	/* Preserve the legacy bt_l2cap_chan_send() ownership contract:
+	 * pre-submit errors leave buf with the caller. */
 	if (buf->len > ch->tx.mtu) {
-		net_buf_unref(buf);
 		return -EMSGSIZE;
 	}
 
-	/* Latch the length before handing the buffer over. */
-	len = (int)buf->len + (int)sizeof(struct bt_l2cap_hdr);
-
-	err = bt_l2cap_send_cb(ch->chan.conn, ch->tx.cid, buf, NULL, NULL);
-	if (err) {
-		/* The buffer was consumed; propagate instead of reading it. */
-		return err;
+	if (!ch->chan.conn || ch->chan.conn->state != BT_CONN_CONNECTED) {
+		return -ENOTCONN;
 	}
+
+	/* bt_l2cap_send() consumes buf; latch the result before handing it over. */
+	len = (int)buf->len + (int)sizeof(struct bt_l2cap_hdr);
+	bt_l2cap_send(ch->chan.conn, ch->tx.cid, buf);
 
 	return len;
 }
