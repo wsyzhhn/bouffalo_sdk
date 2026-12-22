@@ -225,3 +225,18 @@ TODO
 ## Forum
 
 Bouffalolab Developer Forum: [https://bbs.bouffalolab.com/](https://bbs.bouffalolab.com/)
+
+
+---
+
+# DS5Dongle BL616 — Maintained Compatibility Patches
+
+This branch is based on **Bouffalo SDK v2.3.38** and carries the DS5Dongle-specific changes required by `wsyzhhn/ds5dongle-bl618-opensource`.
+
+- **Bluetooth HID buffers:** register the application-owned `hid_tx_pool` and `hid_rx_pool` in the Bluetooth `net_buf` pool list.
+- **BR/EDR L2CAP:** retain DualSense-friendly INFO/CFG timeouts (6 seconds) and connection timeout (15 seconds); provide `bt_l2cap_br_chan_send_cb()` for HCI-ACK based output flow control.
+- **Sniff mode / SCO:** retain the DS5Dongle BR/EDR link-policy, Mode Change event, synchronous Sniff enter/exit, and mSBC codec selection fixes. The v2.3.38 upstream already contains the matching changes, so they are not duplicated here.
+- **USB Audio Class:** accept `SET_MIN`, `SET_MAX`, and `SET_RES` volume requests as no-ops for host compatibility.
+- **BL616 flash startup:** retain the flash-clock fallback probes (80/60/48 MHz) and reset the PLL to the standard SDM input before probing fallback clocks.
+
+The upstream v2.3.38 toolchain requirement is **Bouffalo GCC 14.3 + Picolibc** (`riscv64-unknown-elf-`). XuanTie GCC and Zephyr GCC are not supported by v2.3.38. See the upstream [toolchain guide](https://github.com/bouffalolab/toolchain/releases/tag/default) and [standard RISC-V toolchain notes](https://github.com/bouffalolab/bouffalo_sdk/blob/v2.3.38/docs/standard_riscv_toolchain.md).
