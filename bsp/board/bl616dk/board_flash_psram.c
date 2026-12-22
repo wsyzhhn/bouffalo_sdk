@@ -382,8 +382,46 @@ void ATTR_CLOCK_SECTION __attribute__((noinline)) board_set_flash_80m(void)
         }
     }
 
+    /* If normal delay calibration failed, retry at supported flash clocks.
+     * Reset PLL to the standard SDM input first so divider ratios are valid. */
     if (config_change == 0) {
-        /* restore flash config */
+        clk_pll_set(26214400);
+        bflb_sflash_reset_continue_read(p_flash_cfg);
+        flash_reset_io_cs_delay();
+
+        static const struct { uint8_t clk; uint8_t div; } fallback_clocks[] = {
+            { GLB_SFLASH_CLK_MUXPLL_80M,   0 },
+            { GLB_SFLASH_CLK_WIFIPLL_120M, 1 },
+            { GLB_SFLASH_CLK_WIFIPLL_96M,  1 },
+        };
+        for (unsigned i = 0;
+             i < sizeof(fallback_clocks) / sizeof(fallback_clocks[0]) && !config_change;
+             i++) {
+            for (uint8_t rx_inv = 0; rx_inv <= 1 && !config_change; rx_inv++) {
+                sf_ctrl_cfg.clk_delay = 1;
+                sf_ctrl_cfg.clk_invert = 1;
+                sf_ctrl_cfg.rx_clk_invert = rx_inv;
+                bflb_sflash_init(&sf_ctrl_cfg, NULL);
+                GLB_Set_SF_CLK(1, fallback_clocks[i].clk, fallback_clocks[i].div);
+                if (flash_check_bootheader(p_flash_cfg, 0) == 0) {
+                    config_change = 1;
+                }
+            }
+        }
+
+        if (config_change == 0) {
+            /* Last-resort boot setting after all verification probes fail. */
+            sf_ctrl_cfg.clk_delay = 1;
+            sf_ctrl_cfg.clk_invert = 1;
+            sf_ctrl_cfg.rx_clk_invert = 0;
+            bflb_sflash_init(&sf_ctrl_cfg, NULL);
+            GLB_Set_SF_CLK(1, GLB_SFLASH_CLK_MUXPLL_80M, 0);
+            config_change = 1;
+        }
+    }
+
+    if (config_change == 0) {
+        /* All attempts failed; restore the original flash configuration. */
         flash_reset_io_cs_delay();
         BL_WR_WORD(0x2000b000, sf_ctrl_0);
         BL_WR_WORD(0x2000b004, sf_ctrl_1);
