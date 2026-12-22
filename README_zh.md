@@ -201,3 +201,18 @@ TODO
 ## 论坛
 
 博流开发者交流论坛: [https://bbs.bouffalolab.com/](https://bbs.bouffalolab.com/)
+
+
+---
+
+# DS5Dongle BL616 — 项目兼容性补丁
+
+本分支基于 **Bouffalo SDK v2.3.38**，保留 DS5Dongle BL616 项目所需的定制兼容性补丁：
+
+- **蓝牙 HID 缓冲池：** 将应用层 `hid_tx_pool` / `hid_rx_pool` 注册到 Bluetooth `net_buf` 池列表。
+- **BR/EDR L2CAP：** 保留适配 DualSense 的 INFO/CFG 6 秒、连接 15 秒超时；增加 `bt_l2cap_br_chan_send_cb()`，用于 HCI ACK 发送完成流控。
+- **Sniff Mode / SCO：** 保留 BR/EDR 默认链路策略、Mode Change 事件、同步 Sniff 进出命令和 mSBC 编码选择修复。v2.3.38 上游已经包含对应改动，因此不重复叠加。
+- **USB Audio：** 对主机发出的音量 `SET_MIN`、`SET_MAX`、`SET_RES` 请求按兼容性要求作为空操作接受。
+- **BL616 Flash 启动：** 保留 80/60/48 MHz Flash 时钟回退探测，并在回退探测前将 PLL 重置到标准 SDM 输入频率。
+
+v2.3.38 必须使用 **博流 GCC 14.3 + Picolibc**（`riscv64-unknown-elf-`），不再支持玄铁 GCC 或 Zephyr GCC。请参考[官方工具链发布页](https://github.com/bouffalolab/toolchain/releases/tag/default)和[标准 RISC-V 工具链说明](https://github.com/bouffalolab/bouffalo_sdk/blob/v2.3.38/docs/standard_riscv_toolchain.md)。
