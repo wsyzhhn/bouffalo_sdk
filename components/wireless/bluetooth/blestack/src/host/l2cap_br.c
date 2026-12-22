@@ -49,10 +49,10 @@
 
 #define L2CAP_BR_PSM_SDP	0x0001
 
-#define L2CAP_BR_INFO_TIMEOUT		K_SECONDS(4)
-#define L2CAP_BR_CFG_TIMEOUT		K_SECONDS(4)
+#define L2CAP_BR_INFO_TIMEOUT		K_SECONDS(6)
+#define L2CAP_BR_CFG_TIMEOUT		K_SECONDS(6)
 #define L2CAP_BR_DISCONN_TIMEOUT	K_SECONDS(1)
-#define L2CAP_BR_CONN_TIMEOUT		K_SECONDS(40)
+#define L2CAP_BR_CONN_TIMEOUT		K_SECONDS(15)
 
 /*
  * L2CAP extended feature mask:
@@ -1391,6 +1391,20 @@ int bt_l2cap_br_chan_send(struct bt_l2cap_chan *chan, struct net_buf *buf)
 	}
 
 	bt_l2cap_send(ch->chan.conn, ch->tx.cid, buf);
+
+	return buf->len;
+}
+
+int bt_l2cap_br_chan_send_cb(struct bt_l2cap_chan *chan, struct net_buf *buf,
+                              bt_conn_tx_cb_t cb, void *user_data)
+{
+	struct bt_l2cap_br_chan *ch = BR_CHAN(chan);
+
+	if (buf->len > ch->tx.mtu) {
+		return -EMSGSIZE;
+	}
+
+	bt_l2cap_send_cb(ch->chan.conn, ch->tx.cid, buf, cb, user_data);
 
 	return buf->len;
 }
