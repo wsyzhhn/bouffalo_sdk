@@ -18,8 +18,10 @@ source "$BL_SDK_BASE/components/os/Kconfig"
 source "$BL_SDK_BASE/components/iperf/Kconfig"
 source "$BL_SDK_BASE/components/shell/Kconfig"
 source "$BL_SDK_BASE/components/soln_utils/Kconfig"
-source "$BL_SDK_BASE/components/bflb_gmf/Kconfig"
-source "$BL_SDK_BASE/components/av_render/Kconfig"
+# These optional components are omitted from the public SDK source bundle.
+# Keep the SDK buildable when their directories are not present.
+osource "$BL_SDK_BASE/components/bflb_gmf/Kconfig"
+osource "$BL_SDK_BASE/components/av_render/Kconfig"
 source "$BL_SDK_BASE/components/usb/Kconfig"
 source "$BL_SDK_BASE/components/utils/Kconfig"
 source "$BL_SDK_BASE/components/wamr/Kconfig"
